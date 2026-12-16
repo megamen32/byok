@@ -48,11 +48,15 @@ export interface ByokRunResult {
     text: string;
     usage: ByokUsage;
 }
-export declare function runByokModelDetailed(rawConfig: ByokConfig, input: string | RunByokOptions, dependencies?: {
+export declare function openByokModel(rawConfig: ByokConfig, dependencies?: {
     fetch?: typeof globalThis.fetch;
     lookup?: ByokLookup;
     timeoutMs?: number;
 }): Promise<{
+    model: import("@ai-sdk/provider").LanguageModelV4;
+    close: () => Promise<void>;
+}>;
+export declare function runByokModelDetailed(rawConfig: ByokConfig, input: string | RunByokOptions, dependencies?: Parameters<typeof openByokModel>[1]): Promise<{
     text: string;
     usage: ByokUsage;
 }>;

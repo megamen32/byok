@@ -1,9 +1,7 @@
 // src/index.ts
 import { lookup as systemLookup } from "node:dns/promises";
 import { generateText } from "ai";
-import { createAnthropic } from "@ai-sdk/anthropic";
-import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
-import { createOpenResponses } from "@ai-sdk/open-responses";
+import { createBrowserModel } from "./browser.js";
 import ipaddr from "ipaddr.js";
 import { Agent, fetch as undiciFetch } from "undici";
 import { z } from "zod";
@@ -69,9 +67,6 @@ async function assertSafeProviderUrl(value, lookup = defaultLookup) {
   url.pathname = url.pathname.replace(/\/+$/, "") || "";
   return url.toString().replace(/\/$/, "");
 }
-function endpoint(baseUrl, path) {
-  return `${baseUrl.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
-}
 function createPinnedFetch(lookup) {
   const dispatcher = new Agent({
     connect: {
@@ -107,7 +102,7 @@ function normalizeUsage(usage) {
   const totalTokens = typeof usage?.totalTokens === "number" ? usage.totalTokens : inputTokens != null && outputTokens != null ? inputTokens + outputTokens : null;
   return { inputTokens, noCacheInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens };
 }
-async function runByokModelDetailed(rawConfig, input, dependencies = {}) {
+async function openByokModel(rawConfig, dependencies = {}) {
   const config = byokConfigSchema.parse(rawConfig);
   const lookup = dependencies.lookup ?? defaultLookup;
   const baseUrl = await assertSafeProviderUrl(config.baseUrl, lookup);
@@ -120,6 +115,18 @@ async function runByokModelDetailed(rawConfig, input, dependencies = {}) {
     const signal = init?.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
     return transport(request, { ...init, redirect: "manual", signal });
   };
+  const close = async () => {
+    await pinned?.close();
+  };
+  try {
+    return { model: createBrowserModel({ ...config, baseUrl }, safeFetch), close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+async function runByokModelDetailed(rawConfig, input, dependencies = {}) {
+  const config = byokConfigSchema.parse(rawConfig);
   const effort = config.reasoningEffort === "default" ? undefined : config.reasoningEffort;
   const options = typeof input === "string" ? { prompt: input } : input;
   const messageInstructions = options.messages?.filter((message) => message.role === "system").map((message) => typeof message.content === "string" ? message.content : JSON.stringify(message.content)).join(`
@@ -129,44 +136,20 @@ async function runByokModelDetailed(rawConfig, input, dependencies = {}) {
     instructions: messageInstructions || options.system,
     messages: options.messages.filter((message) => message.role !== "system")
   } : { instructions: options.system, prompt: options.prompt || "" };
+  const { model, close } = await openByokModel(config, dependencies);
   try {
-    if (config.apiFormat === "anthropic") {
-      const anthropic = createAnthropic({ apiKey: config.apiKey, baseURL: baseUrl, fetch: safeFetch });
-      const anthropicOptions = effort === "none" ? { thinking: { type: "disabled" } } : effort ? { effort: effort === "minimal" ? "low" : effort } : undefined;
-      const result2 = await generateText({
-        model: anthropic(config.modelId),
-        ...generationInput,
-        maxOutputTokens: config.maxOutputTokens,
-        providerOptions: anthropicOptions ? { anthropic: anthropicOptions } : undefined
-      });
-      if (!result2.text.trim())
-        throw new Error("Provider returned an empty answer");
-      return { text: result2.text.trim(), usage: normalizeUsage(result2.usage) };
-    }
-    if (config.apiFormat === "responses") {
-      const responses = createOpenResponses({ name: "byok", apiKey: config.apiKey, url: endpoint(baseUrl, "responses"), fetch: safeFetch });
-      const result2 = await generateText({
-        model: responses(config.modelId),
-        ...generationInput,
-        maxOutputTokens: config.maxOutputTokens,
-        providerOptions: effort ? { byok: { reasoningEffort: effort } } : undefined
-      });
-      if (!result2.text.trim())
-        throw new Error("Provider returned an empty answer");
-      return { text: result2.text.trim(), usage: normalizeUsage(result2.usage) };
-    }
-    const chat = createOpenAICompatible({ name: "byok", apiKey: config.apiKey, baseURL: baseUrl, fetch: safeFetch });
+    const anthropic = effort === "none" ? { thinking: { type: "disabled" } } : effort ? { effort: effort === "minimal" ? "low" : effort } : undefined;
     const result = await generateText({
-      model: chat.chatModel(config.modelId),
+      model,
       ...generationInput,
       maxOutputTokens: config.maxOutputTokens,
-      providerOptions: effort ? { byok: { reasoningEffort: effort } } : undefined
+      providerOptions: config.apiFormat === "anthropic" ? anthropic ? { anthropic } : undefined : effort ? { byok: { reasoningEffort: effort } } : undefined
     });
     if (!result.text.trim())
       throw new Error("Provider returned an empty answer");
     return { text: result.text.trim(), usage: normalizeUsage(result.usage) };
   } finally {
-    await pinned?.close();
+    await close();
   }
 }
 async function runByokModel(rawConfig, input, dependencies = {}) {
@@ -177,6 +160,7 @@ export {
   runByokModel,
   reasoningEfforts,
   publicLookupResult,
+  openByokModel,
   byokConfigSchema,
   byokApiFormats,
   assertSafeProviderUrl

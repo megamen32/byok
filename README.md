@@ -13,7 +13,7 @@ It provides:
 ## Install from GitHub
 
 ```bash
-bun add @bezrabotnyi/byok@github:megamen32/byok#v1.8.5
+bun add @bezrabotnyi/byok@github:megamen32/byok#v1.9.0
 ```
 
 ## Run a model
@@ -33,6 +33,22 @@ const text = await runByokModel({
   prompt: 'Hello!',
 })
 ```
+
+## Give an AI SDK agent a model
+
+In browsers import only the browser entry. Omit the key for an application gateway that authenticates upstream. Use a user-supplied key only in a trusted UI with a provider that accepts direct browser requests. The browser adapter does not store keys.
+
+```ts
+import { createBrowserModel } from '@bezrabotnyi/byok/browser'
+import { ToolLoopAgent } from 'ai'
+
+const model = createBrowserModel({
+  apiFormat: 'chat-completions', baseUrl: 'https://example.org/v1', modelId: 'my-model',
+})
+const agent = new ToolLoopAgent({ model, tools })
+```
+
+In Node, use `const { model, close } = await openByokModel(config)` from `@bezrabotnyi/byok` and `await close()` in `finally` after the agent finishes. This keeps the checked Node transport for all calls. Both factories return a model for the caller's loop; configure generation settings on the agent.
 
 ## Presets and prices
 

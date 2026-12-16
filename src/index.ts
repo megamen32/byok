@@ -1,8 +1,7 @@
 import { lookup as systemLookup } from 'node:dns/promises'
 import { generateText, type ModelMessage } from 'ai'
-import { createAnthropic, type AnthropicLanguageModelOptions } from '@ai-sdk/anthropic'
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
-import { createOpenResponses, type OpenResponsesLanguageModelOptions } from '@ai-sdk/open-responses'
+import type { AnthropicLanguageModelOptions } from '@ai-sdk/anthropic'
+import { createBrowserModel } from './browser.js'
 import ipaddr from 'ipaddr.js'
 import { Agent, fetch as undiciFetch } from 'undici'
 import { z } from 'zod'
@@ -82,10 +81,6 @@ export async function assertSafeProviderUrl(value: string, lookup: ByokLookup = 
   return url.toString().replace(/\/$/, '')
 }
 
-function endpoint(baseUrl: string, path: string) {
-  return `${baseUrl.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`
-}
-
 function createPinnedFetch(lookup: ByokLookup) {
   const dispatcher = new Agent({
     connect: {
@@ -149,9 +144,8 @@ function normalizeUsage(usage: {
   return { inputTokens, noCacheInputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens }
 }
 
-export async function runByokModelDetailed(
+export async function openByokModel(
   rawConfig: ByokConfig,
-  input: string | RunByokOptions,
   dependencies: { fetch?: typeof globalThis.fetch; lookup?: ByokLookup; timeoutMs?: number } = {},
 ) {
   const config = byokConfigSchema.parse(rawConfig)
@@ -166,6 +160,21 @@ export async function runByokModelDetailed(
     const signal = init?.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal
     return transport(request, { ...init, redirect: 'manual', signal })
   }
+  const close = async () => { await pinned?.close() }
+  try {
+    return { model: createBrowserModel({ ...config, baseUrl }, safeFetch), close }
+  } catch (error) {
+    await close()
+    throw error
+  }
+}
+
+export async function runByokModelDetailed(
+  rawConfig: ByokConfig,
+  input: string | RunByokOptions,
+  dependencies: Parameters<typeof openByokModel>[1] = {},
+) {
+  const config = byokConfigSchema.parse(rawConfig)
   const effort = config.reasoningEffort === 'default' ? undefined : config.reasoningEffort
   const options = typeof input === 'string' ? { prompt: input } : input
   const messageInstructions = options.messages
@@ -179,47 +188,23 @@ export async function runByokModelDetailed(
       }
     : { instructions: options.system, prompt: options.prompt || '' }
 
+  const { model, close } = await openByokModel(config, dependencies)
   try {
-    if (config.apiFormat === 'anthropic') {
-      const anthropic = createAnthropic({ apiKey: config.apiKey, baseURL: baseUrl, fetch: safeFetch })
-      const anthropicOptions: AnthropicLanguageModelOptions | undefined = effort === 'none'
-        ? { thinking: { type: 'disabled' } }
-        : effort
-          ? { effort: effort === 'minimal' ? 'low' : effort }
-          : undefined
-      const result = await generateText({
-        model: anthropic(config.modelId),
-        ...generationInput,
-        maxOutputTokens: config.maxOutputTokens,
-        providerOptions: anthropicOptions ? ({ anthropic: anthropicOptions } as never) : undefined,
-      })
-      if (!result.text.trim()) throw new Error('Provider returned an empty answer')
-      return { text: result.text.trim(), usage: normalizeUsage(result.usage) }
-    }
-
-    if (config.apiFormat === 'responses') {
-      const responses = createOpenResponses({ name: 'byok', apiKey: config.apiKey, url: endpoint(baseUrl, 'responses'), fetch: safeFetch })
-      const result = await generateText({
-        model: responses(config.modelId),
-        ...generationInput,
-        maxOutputTokens: config.maxOutputTokens,
-        providerOptions: effort ? { byok: { reasoningEffort: effort } satisfies OpenResponsesLanguageModelOptions } : undefined,
-      })
-      if (!result.text.trim()) throw new Error('Provider returned an empty answer')
-      return { text: result.text.trim(), usage: normalizeUsage(result.usage) }
-    }
-
-    const chat = createOpenAICompatible({ name: 'byok', apiKey: config.apiKey, baseURL: baseUrl, fetch: safeFetch })
+    const anthropic: AnthropicLanguageModelOptions | undefined = effort === 'none'
+      ? { thinking: { type: 'disabled' } }
+      : effort ? { effort: effort === 'minimal' ? 'low' : effort } : undefined
     const result = await generateText({
-      model: chat.chatModel(config.modelId),
+      model,
       ...generationInput,
       maxOutputTokens: config.maxOutputTokens,
-      providerOptions: effort ? { byok: { reasoningEffort: effort } } : undefined,
+      providerOptions: config.apiFormat === 'anthropic'
+        ? anthropic ? ({ anthropic } as never) : undefined
+        : effort ? { byok: { reasoningEffort: effort } } : undefined,
     })
     if (!result.text.trim()) throw new Error('Provider returned an empty answer')
     return { text: result.text.trim(), usage: normalizeUsage(result.usage) }
   } finally {
-    await pinned?.close()
+    await close()
   }
 }
 
